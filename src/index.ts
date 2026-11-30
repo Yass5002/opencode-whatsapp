@@ -741,8 +741,6 @@ class WhatsAppBridge {
       return
     }
     logLine(`Reply preview: ${reply.slice(0, 120).replace(/\s+/g, " ")}`)
-    const attached = await this.sendAttachments(reply)
-    if (attached > 0) logLine(`Attached ${attached} file(s) from the reply`)
     await this.sendChunked(reply, opts?.label)
   }
 
@@ -1270,27 +1268,6 @@ class WhatsAppBridge {
     }
   }
 
-  // Find image/file paths mentioned in an agent reply so they can be attached.
-  findFilePaths(text: string): string[] {
-    const found = new Set<string>()
-    const patterns = [
-      /!\[[^\]]*\]\(([^)]+)\)/g,
-      /(?:[A-Za-z]:\\[^\s"'`<>|*?]+\.(?:png|jpe?g|webp|gif|pdf|mp4))/gi,
-      /(?:~?\/[^\s"'`<>|*?]+\.(?:png|jpe?g|webp|gif|pdf|mp4))/g,
-      /(?:file:\/\/\/?[^\s"'`<>|*?]+\.(?:png|jpe?g|webp|gif|pdf|mp4))/gi,
-    ]
-    for (const pattern of patterns) {
-      let match: RegExpExecArray | null
-      while ((match = pattern.exec(text)) !== null) {
-        let value = (match[1] || match[0]).replace(/^file:\/\/\/?/, "")
-        if (process.platform === "win32" && /^\/[A-Za-z]:/.test(value)) value = value.slice(1)
-        if (value.includes("://")) continue
-        found.add(value)
-      }
-    }
-    return [...found]
-  }
-
   runCommand(command: string, args: string[]): Promise<boolean> {
     return new Promise((resolve) => {
       try {
@@ -1361,23 +1338,6 @@ class WhatsAppBridge {
     const ok = await this.sendFile(file, "Desktop screenshot")
     if (!ok) await this.sendMessage(`${BOT_PREFIX}\n❌ Captured the screen but could not send the image.`)
     return true
-  }
-
-  async sendAttachments(text: string): Promise<number> {    let count = 0
-    for (const candidate of this.findFilePaths(text)) {
-      const resolved = path.isAbsolute(candidate)
-        ? candidate
-        : path.isAbsolute(candidate.replace(/^~/, ""))
-          ? candidate.replace(/^~/, os.homedir())
-          : candidate.startsWith("/")
-            ? candidate
-            : path.resolve(candidate)
-      if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
-        const ok = await this.sendFile(resolved)
-        if (ok) count++
-      }
-    }
-    return count
   }
 
   formatFieldPrompt(field: FormField, index: number, total: number): string {
