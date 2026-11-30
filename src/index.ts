@@ -26,10 +26,11 @@ const QUIET_PATH = path.join(DATA_DIR, "quiet.txt")
 // Only sessions created by WhatsApp are registered here. Nothing from the CLI
 // side can enter the bridge because there is no global event/hook subscription.
 const WA_SESSIONS_PATH = path.join(DATA_DIR, "wa-sessions.json")
+const WA_CONTEXT_PATH = path.join(DATA_DIR, "wa-context.txt")
 const PROMPT_POLL_MS = 2500
 
 const BOT_PREFIX = "🤖 *OpenCode*"
-const BRIDGE_VERSION = 23
+const BRIDGE_VERSION = 24
 
 function ensureDirs() {
   fs.mkdirSync(DATA_DIR, { recursive: true })
@@ -280,6 +281,7 @@ class WhatsAppBridge {
               this.saveChatSession()
             }
             this.registerWASession(this.chatSessionID)
+            await this.ensureWAContext(this.chatSessionID, ctx)
             return this.chatSessionID
           }
         }
@@ -294,6 +296,7 @@ class WhatsAppBridge {
     this.chatSessionDir = ctx?.location?.directory
     this.saveChatSession()
     this.registerWASession(this.chatSessionID)
+    await this.ensureWAContext(this.chatSessionID, ctx)
     logLine(`Created WhatsApp chat session ${this.chatSessionID}`)
     return this.chatSessionID
   }
@@ -494,6 +497,7 @@ class WhatsAppBridge {
         }
         this.activeSessionID = id
         this.registerWASession(id)
+        await this.ensureWAContext(id, ctx)
         this.saveTags()
         await this.sendMessage(
           `${BOT_PREFIX}\n✅ Created session *${title}*\n${id}${name ? `\nTagged as *${name}*.` : ""}\nActive now — just send your instruction.`,
@@ -862,6 +866,33 @@ class WhatsAppBridge {
 
   isWASession(id?: string | null): boolean {
     return typeof id === "string" && this.waSessionIDs.has(id)
+  }
+
+  // Durable, per-session instruction. Only WhatsApp-created sessions get it.
+  async ensureWAContext(sessionID: string, ctx: any): Promise<void> {
+    if (!this.isWASession(sessionID)) return
+    let value = ""
+    try {
+      value = fs.readFileSync(WA_CONTEXT_PATH, "utf8").trim()
+    } catch {
+      logLine("No WhatsApp context prompt file found")
+      return
+    }
+    if (!value) return
+    try {
+      await ctx.session.instructions.entry.put({
+        sessionID,
+        key: "whatsapp-medium",
+        value,
+      })
+      logLine(`Injected WhatsApp context into session ${sessionID}`)
+    } catch (err: any) {
+      logLine(`Failed to inject WhatsApp context: ${err?.message || err}`)
+    }
+  }
+
+  async injectContextToAll(ctx: any): Promise<void> {
+    for (const sessionID of this.waSessionIDs) await this.ensureWAContext(sessionID, ctx)
   }
 
   resolveCtx(dir?: string): any {
@@ -1985,6 +2016,7 @@ async function whatsappPlugin(ctx: any) {
     // Per-session polling replaces the global event stream and tool hook.
     // No CLI-created session can reach the bridge this way.
     bridge.startPromptPollLoop()
+    void bridge.injectContextToAll(ctx)
 
     // Register `/whatsapp` command to check status or send a test notification
     let cmdReg: any
