@@ -34,7 +34,7 @@ const SESSION_FOLDERS_PATH = path.join(DATA_DIR, "session-folders.json")
 const PROMPT_POLL_MS = 2500
 
 const BOT_PREFIX = "🤖 *OpenCode*"
-const BRIDGE_VERSION = 27
+const BRIDGE_VERSION = 28
 
 function ensureDirs() {
   fs.mkdirSync(DATA_DIR, { recursive: true })
@@ -159,11 +159,7 @@ class WhatsAppBridge {
   chatActive = new Map<string, number>()
   doneNotified = new Map<string, number>()
   doneEvents = new Set<string>()
-  chatSessionID?: string
-  chatSessionDir?: string
   inboxTimer?: ReturnType<typeof setInterval>
-  sessionTags: Record<string, string> = {}
-  activeTag?: string
   activeSessionID?: string
   lastList: string[] = []
 
@@ -217,7 +213,7 @@ class WhatsAppBridge {
   }
 
   pollContext(): any {
-    return this.resolveCtx(this.chatSessionDir) || this.contexts.values().next().value
+    return this.resolveCtx(this.sessionFolders.get(this.activeSessionID || "")) || this.contexts.values().next().value
   }
 
   async pollWASessions(): Promise<void> {
@@ -268,35 +264,6 @@ class WhatsAppBridge {
     }
   }
 
-  sessionFile() {
-    return path.join(DATA_DIR, "chat-session.json")
-  }
-
-  loadChatSession() {
-    try {
-      const file = this.sessionFile()
-      if (!fs.existsSync(file)) return
-      const data = JSON.parse(fs.readFileSync(file, "utf8"))
-      if (typeof data?.sessionID === "string") this.chatSessionID = data.sessionID
-      if (typeof data?.dir === "string") this.chatSessionDir = data.dir
-    } catch {
-      // ignore
-    }
-  }
-
-  saveChatSession() {
-    try {
-      ensureDirs()
-      fs.writeFileSync(
-        this.sessionFile(),
-        JSON.stringify({ sessionID: this.chatSessionID, dir: this.chatSessionDir }, null, 2),
-        "utf8",
-      )
-    } catch {
-      // ignore
-    }
-  }
-
   async getChatSession(ctx: any): Promise<string> {
     if (this.activeSessionID && this.isWASession(this.activeSessionID)) {
       try {
@@ -320,8 +287,6 @@ class WhatsAppBridge {
       if (!fs.existsSync(file)) return
       const data = JSON.parse(fs.readFileSync(file, "utf8"))
       if (data && typeof data === "object") {
-        if (data.tags && typeof data.tags === "object") this.sessionTags = { ...data.tags }
-        if (typeof data.active === "string") this.activeTag = data.active
         if (typeof data.activeSession === "string") this.activeSessionID = data.activeSession
       }
     } catch {
@@ -334,11 +299,7 @@ class WhatsAppBridge {
       ensureDirs()
       fs.writeFileSync(
         this.tagsFile(),
-        JSON.stringify(
-          { tags: this.sessionTags, active: this.activeTag, activeSession: this.activeSessionID },
-          null,
-          2,
-        ),
+        JSON.stringify({ activeSession: this.activeSessionID }, null, 2),
         "utf8",
       )
     } catch {
@@ -366,146 +327,139 @@ class WhatsAppBridge {
       .map((s: any) => ({ id: String(s.id), title: String(s.title || s.id) }))
   }
 
-  // Resolve tag name -> session id
-  resolveTag(name?: string): string | undefined {
-    if (!name) return undefined
-    const clean = name.replace(/^[@#]/, "").toLowerCase()
-    const entry = Object.entries(this.sessionTags).find(([tag]) => tag.toLowerCase() === clean)
-    return entry?.[1]
-  }
-
-  tagNameFor(sessionID: string): string | undefined {
-    const entry = Object.entries(this.sessionTags).find(([, id]) => id === sessionID)
-    return entry?.[0]
-  }
-
   async handleCommand(text: string, ctx: any): Promise<boolean> {
     const raw = text.trim()
-    const lower = raw.toLowerCase()
-    const parts = raw.split(/\s+/)
+    if (!raw.startsWith("$")) return false
+    const body = raw.slice(1).trim()
+    const parts = body.split(/\s+/)
     const cmd = (parts[0] || "").toLowerCase()
 
-    if (cmd === "help" || cmd === "commands") {
+    if (cmd === "help" || cmd === "commands" || !cmd) {
       await this.sendMessage(
         [
-          `${BOT_PREFIX}\n*WhatsApp commands*`,
+          `${BOT_PREFIX}\n*Commands*`,
           "",
-          "`ls` — list sessions (numbered)",
-          "`<number>` — work in that session",
-          "`tag <number> <name>` — give a session a tag",
-          "`@name <instruction>` — one message to a tagged session",
-          "`use <name>` — make a tag active (or `use none`)",
-          "`new <name> <title>` — create a new session",
-          "`where` — show the active session",
-          "`status` — bridge + pending prompts",
-          "`resend` — re-send the current question",
+          "`$ls` — last 5 sessions",
+          "`$1`–`$5` — switch to a listed session",
+          "`$clear` — detach current session",
+          "`$rename <name>` — rename current session",
+          "`$status` — bridge + pending prompts",
+          "`$resend` — re-send the current question",
+          "`$screenshot` — send desktop screenshot",
+          "`$chat <text>` — chat, ignoring any pending question",
         ].join("\n"),
       )
       return true
     }
 
-    if (["ls", "sessions", "list"].includes(cmd)) {
-      const sessions = await this.listSessions(ctx)
+    if (cmd === "ls" || cmd === "sessions" || cmd === "list") {
+      const sessions = (await this.listSessions(ctx)).slice(-5)
       if (sessions.length === 0) {
         await this.sendMessage(`${BOT_PREFIX}\nNo sessions found.`)
         return true
       }
       this.lastList = sessions.map((s) => s.id)
-      const lines = ["*Sessions*", ""]
+      const lines = ["*Last 5 sessions*", ""]
       sessions.forEach((s, i) => {
-        const tag = this.tagNameFor(s.id)
         const active = this.activeSessionID === s.id
-        lines.push(`*${i + 1}.*${active ? " ✅" : ""} ${tag ? `[${tag}] ` : ""}${s.title}`)
+        lines.push(`*$${i + 1}.*${active ? " ✅" : ""} ${s.title}`)
       })
-      lines.push(
-        "",
-        "_Reply with a number to work in that session._",
-        "_Or tag it:_ `tag <number> <name>`",
-        "_Then:_ `@name your instruction`",
-      )
+      lines.push("", "_Send `$<number>` to switch._")
       await this.sendMessage(`${BOT_PREFIX}\n${lines.join("\n")}`)
       return true
     }
 
-    if (cmd === "tag") {
-      const index = Number(parts[1])
-      const name = parts[2]
-      if (!Number.isInteger(index) || index < 1 || index > this.lastList.length || !name) {
-        await this.sendMessage(
-          `${BOT_PREFIX}\nUsage: \`tag <number> <name>\`\nSend \`ls\` first to get the numbers.`,
-        )
+    // $1–$5 switch to a session from the last $ls listing.
+    if (/^[1-5]$/.test(cmd)) {
+      const n = Number(cmd)
+      if (n < 1 || n > this.lastList.length) {
+        await this.sendMessage(`${BOT_PREFIX}\nSend \`$ls\` first to list sessions.`)
         return true
       }
-      const sessionID = this.lastList[index - 1]
-      this.sessionTags[name] = sessionID
-      this.saveTags()
-      const title = (await this.listSessions(ctx)).find((s) => s.id === sessionID)?.title || sessionID
-      await this.sendMessage(`${BOT_PREFIX}\n✅ Tagged session *${index}* as *${name}*\n${title}`)
-      return true
-    }
-
-    if (cmd === "untag") {
-      const name = parts[1]
-      if (!name || !this.resolveTag(name)) {
-        await this.sendMessage(`${BOT_PREFIX}\nUsage: \`untag <name>\``)
-        return true
-      }
-      delete this.sessionTags[name.replace(/^[@#]/, "")]
-      if (this.activeTag === name) this.activeTag = undefined
-      this.saveTags()
-      await this.sendMessage(`${BOT_PREFIX}\n✅ Removed tag *${name}*`)
-      return true
-    }
-
-    if (cmd === "use") {
-      const name = parts[1]
-      if (!name || name.toLowerCase() === "none" || name.toLowerCase() === "clear") {
-        this.activeTag = undefined
-        this.activeSessionID = undefined
-        this.saveTags()
-        await this.sendMessage(`${BOT_PREFIX}\n✅ Cleared the active session. Messages go to the WhatsApp chat session.`)
-        return true
-      }
-      const id = this.resolveTag(name)
-      if (!id) {
-        await this.sendMessage(`${BOT_PREFIX}\nNo session tagged *${name}*. Send \`ls\` to see sessions.`)
-        return true
-      }
-      this.activeTag = name.replace(/^[@#]/, "")
+      const id = this.lastList[n - 1]
       this.activeSessionID = id
       this.saveTags()
-      await this.sendMessage(`${BOT_PREFIX}\n✅ Now sending messages to *${this.activeTag}*`)
+      const title = (await this.listSessions(ctx)).find((s) => s.id === id)?.title || id
+      await this.sendMessage(`${BOT_PREFIX}\n✅ Switched to *${title}*`)
       return true
     }
 
-    if (cmd === "where" || cmd === "current") {
-      if (this.activeSessionID) {
-        const sessions = await this.listSessions(ctx)
-        const title = sessions.find((s) => s.id === this.activeSessionID)?.title || this.activeSessionID
-        const tag = this.tagNameFor(this.activeSessionID)
-        await this.sendMessage(
-          `${BOT_PREFIX}\n🎯 Active session: ${tag ? `*${tag}* — ` : ""}${title}\n\`use none\` to clear.`,
-        )
-      } else {
-        await this.sendMessage(`${BOT_PREFIX}\n🎯 Active: WhatsApp chat session (no session selected)`)
+    if (cmd === "clear") {
+      this.activeSessionID = undefined
+      this.saveTags()
+      await this.sendMessage(`${BOT_PREFIX}\n✅ Detached. Your next message starts a new session.`)
+      return true
+    }
+
+    if (cmd === "rename") {
+      if (!this.activeSessionID) {
+        await this.sendMessage(`${BOT_PREFIX}\nNo active session to rename.`)
+        return true
       }
+      const name = parts.slice(1).join(" ").trim()
+      if (!name) {
+        await this.sendMessage(`${BOT_PREFIX}\nUsage: \`$rename <name>\``)
+        return true
+      }
+      try {
+        await ctx.session.update({ sessionID: this.activeSessionID, title: name })
+        const folder = this.sessionFolders.get(this.activeSessionID)
+        if (folder) {
+          const renamed = path.join(SESSIONS_DIR, name.replace(/[^a-zA-Z0-9_-]/g, "-"))
+          if (renamed !== folder && !fs.existsSync(renamed)) {
+            fs.renameSync(folder, renamed)
+            this.sessionFolders.set(this.activeSessionID, renamed)
+            this.saveSessionFolders()
+          }
+        }
+        await this.sendMessage(`${BOT_PREFIX}\n✅ Renamed to *${name}*`)
+      } catch (err: any) {
+        await this.sendMessage(`${BOT_PREFIX}\n❌ Rename failed: ${String(err?.message || err).slice(0, 200)}`)
+      }
+      return true
+    }
+
+    if (cmd === "status") {
+      await this.sendMessage(
+        [
+          `${BOT_PREFIX}\n*Bridge is active.*`,
+          `Pending prompts: *${this.pendingQueue.length}*`,
+          this.activeSessionID ? `Active: *${this.folderNameFor(this.activeSessionID) || this.activeSessionID}*` : "Active: none",
+        ].join("\n"),
+      )
+      return true
+    }
+
+    if (cmd === "resend") {
+      await this.resendPending()
+      return true
+    }
+
+    if (cmd === "screenshot") {
+      await this.sendMessage(`${BOT_PREFIX}\n📸 Capturing the screen…`)
+      const file = await this.captureScreen()
+      if (!file) await this.sendMessage(`${BOT_PREFIX}\n❌ Could not capture the screen.`)
+      else if (!(await this.sendFile(file, "Desktop screenshot"))) await this.sendMessage(`${BOT_PREFIX}\n❌ Could not send the image.`)
       return true
     }
 
     if (cmd === "new") {
       try {
         const id = await this.createNamedSession(ctx)
-        const name = this.folderNameFor(id)
-        await this.sendMessage(
-          `${BOT_PREFIX}\n✅ Created session *${name}*\n${id}\nActive now — just send your instruction.`,
-        )
+        await this.sendMessage(`${BOT_PREFIX}\n✅ Created session *${this.folderNameFor(id)}*\nActive now — just send your instruction.`)
       } catch (err: any) {
         await this.sendMessage(`${BOT_PREFIX}\n❌ Could not create a session: ${String(err?.message || err).slice(0, 200)}`)
       }
       return true
     }
 
-    return false
+    if (cmd === "chat") {
+      // Chat is handled in routeText/handleIncomingMessage; fall through here.
+      return false
+    }
+
+    await this.sendMessage(`${BOT_PREFIX}\nUnknown command. Send \`$help\` for the list.`)
+    return true
   }
 
   // Find the context bound to a session's location, when possible.
@@ -521,54 +475,16 @@ class WhatsAppBridge {
     return ctx
   }
 
-  // Choose a session by its number from the last `ls` listing.
-  async selectByNumber(n: number, ctx: any): Promise<boolean> {
-    if (!Number.isInteger(n) || n < 1 || n > this.lastList.length) return false
-    const sessionID = this.lastList[n - 1]
-    this.activeSessionID = sessionID
-    this.activeTag = this.tagNameFor(sessionID)
-    this.saveTags()
-    const title = (await this.listSessions(ctx)).find((s) => s.id === sessionID)?.title || sessionID
-    await this.sendMessage(
-      `${BOT_PREFIX}\n✅ Switched to *${title}*\n${this.activeTag ? `Tag: *${this.activeTag}*\n` : ""}Send your instruction now.`,
-    )
-    return true
-  }
-
   async routeText(text: string, ctx: any): Promise<void> {
     if (this.isStale()) return
 
     if (await this.handleCommand(text, ctx)) return
-    if (await this.maybeHandleScreenRequest(text)) return
 
     const trimmed = text.trim()
-
-    // A bare number selects a session from the last `ls` listing.
-    if (/^\d+$/.test(trimmed) && (await this.selectByNumber(Number(trimmed), ctx))) return
-
-    // @tag / #tag / tag: prefix sends this one message to that tagged session.
-    const prefixed = trimmed.match(/^[@#]([A-Za-z0-9_-]+)[\s:,]+([\s\S]+)$/)
-    const colon = trimmed.match(/^([A-Za-z0-9_-]+):\s+([\s\S]+)$/)
-    const explicit = prefixed || colon
-    if (explicit) {
-      const id = this.resolveTag(explicit[1])
-      if (id) {
-        const targetCtx = await this.ctxForSession(ctx, id)
-        const label = this.tagNameFor(id) || id.slice(-6)
-        await this.handleChatMessage(explicit[2], targetCtx, undefined, { sessionID: id, label })
-        return
-      }
-    }
-
-    const targetID = this.activeSessionID
-    if (targetID) {
-      const targetCtx = await this.ctxForSession(ctx, targetID)
-      const label = this.tagNameFor(targetID)
-      await this.handleChatMessage(trimmed, targetCtx, undefined, { sessionID: targetID, label })
-      return
-    }
-
-    await this.handleChatMessage(trimmed, ctx)
+    const targetID = this.activeSessionID || (await this.getChatSession(ctx))
+    const targetCtx = await this.ctxForSession(ctx, targetID)
+    const label = this.folderNameFor(targetID)
+    await this.handleChatMessage(trimmed, targetCtx, undefined, { sessionID: targetID, label })
   }
 
   cliBinary(): string {
@@ -778,7 +694,7 @@ class WhatsAppBridge {
   async handleIncomingText(text: string) {
     if (this.isStale()) return
     const ctx =
-      this.resolveCtx(this.chatSessionDir) ||
+      this.resolveCtx(this.sessionFolders.get(this.activeSessionID || "")) ||
       this.resolveCtx(this.contexts.values().next().value) ||
       this.contexts.values().next().value
     if (!ctx) {
@@ -1489,7 +1405,6 @@ class WhatsAppBridge {
 
     // Focus this session so the next WhatsApp reply lands here.
     this.activeSessionID = form.sessionID
-    this.activeTag = this.tagNameFor(form.sessionID)
     this.saveTags()
 
     this.persistPending()
@@ -1548,7 +1463,6 @@ class WhatsAppBridge {
 
     // Focus this session so the next WhatsApp reply lands here.
     this.activeSessionID = data.sessionID
-    this.activeTag = this.tagNameFor(data.sessionID)
     this.saveTags()
 
     this.persistPending()
@@ -1617,8 +1531,7 @@ class WhatsAppBridge {
       this.doneNotified.set(sessionID, Date.now())
 
       const project = path.basename(info?.location?.directory || "") || "OpenCode"
-      const tag = this.tagNameFor(sessionID)
-      const head = tag ? `[${tag}] ${info.title || sessionID}` : info.title || sessionID
+      const head = info.title || sessionID
       const status = event.type
       const icon = status === "session.execution.failed" ? "⚠️" : status === "session.execution.interrupted" ? "⏹" : "✅"
       const label =
@@ -1732,11 +1645,11 @@ class WhatsAppBridge {
     }
 
     const bridgeCtx =
-      this.resolveCtx(this.chatSessionDir) ||
+      this.resolveCtx(this.sessionFolders.get(this.activeSessionID || "")) ||
       this.resolveCtx((this.pendingQueue[this.pendingQueue.length - 1] as any)?.dir) ||
       this.contexts.values().next().value
 
-    // Commands like ls / tag / use / new / where
+    // Commands require a $ prefix so normal prompts are never mistaken for commands.
     if (text && (!media || media.length === 0) && bridgeCtx) {
       if (await this.handleCommand(text, bridgeCtx)) return
     }
@@ -1756,7 +1669,7 @@ class WhatsAppBridge {
           question || "[Image/media received from WhatsApp]",
           targetCtx,
           media,
-          targetID ? { sessionID: targetID, label: this.tagNameFor(targetID) } : undefined,
+          targetID ? { sessionID: targetID, label: this.folderNameFor(targetID) } : undefined,
         )
         return
       }
