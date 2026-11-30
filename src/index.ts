@@ -23,6 +23,7 @@ const STATUS_PATH = path.join(DATA_DIR, "status.json")
 const LOG_PATH = path.join(DATA_DIR, "bridge.log")
 const TARGET_PATH = path.join(DATA_DIR, "target.txt")
 const QUIET_PATH = path.join(DATA_DIR, "quiet.txt")
+const ALLOWED_JIDS_PATH = path.join(DATA_DIR, "allowed-jids.txt")
 // Only sessions created by WhatsApp are registered here. Nothing from the CLI
 // side can enter the bridge because there is no global event/hook subscription.
 const WA_SESSIONS_PATH = path.join(DATA_DIR, "wa-sessions.json")
@@ -30,7 +31,7 @@ const WA_CONTEXT_PATH = path.join(DATA_DIR, "wa-context.txt")
 const PROMPT_POLL_MS = 2500
 
 const BOT_PREFIX = "🤖 *OpenCode*"
-const BRIDGE_VERSION = 25
+const BRIDGE_VERSION = 26
 
 function ensureDirs() {
   fs.mkdirSync(DATA_DIR, { recursive: true })
@@ -120,6 +121,7 @@ class WhatsAppBridge {
   pollInFlight = false
   recentSessions = new Set<string>()
   sentMessageIds = new Set<string>()
+  receivedMessageIDs = new Set<string>()
   notifiedIds = new Set<string>()
   pendingQueue: PendingItem[] = []
   reconnectTimer?: ReturnType<typeof setTimeout>
@@ -995,6 +997,16 @@ class WhatsAppBridge {
     const remoteJidAlt = normalizeJid(msg?.key?.remoteJidAlt)
     const candidates = [remoteJid, remoteJidAlt].filter(Boolean) as string[]
     const allowed = [this.getTargetJid(), this.selfPhoneJid, this.selfLidJid].filter(Boolean) as string[]
+    try {
+      const extra = fs
+        .readFileSync(ALLOWED_JIDS_PATH, "utf8")
+        .split(/\r?\n/)
+        .map((line) => normalizeJid(line.trim()))
+        .filter(Boolean) as string[]
+      allowed.push(...extra)
+    } catch {
+      // no extra allowed JIDs
+    }
     return candidates.some((c) => allowed.includes(c))
   }
 
@@ -1176,8 +1188,19 @@ class WhatsAppBridge {
               .map((x: any) => `${x?.key?.remoteJid}|${x?.key?.remoteJidAlt}|${x?.key?.id}`)
               .join(";"),
         )
-        if (m.type !== "notify") return
+        // Baileys sometimes replays messages as "append" after a reconnect.
+        // Accept both types, but dedupe by message ID so replays are harmless.
+        if (m.type !== "notify" && m.type !== "append") return
         for (const msg of incoming) {
+          const id = msg?.key?.id
+          if (id && this.receivedMessageIDs.has(id)) continue
+          if (id) {
+            this.receivedMessageIDs.add(id)
+            if (this.receivedMessageIDs.size > 500) {
+              const first = this.receivedMessageIDs.values().next().value
+              if (first) this.receivedMessageIDs.delete(first)
+            }
+          }
           await this.handleIncomingMessage(msg)
         }
       })
