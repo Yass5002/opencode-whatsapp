@@ -23,9 +23,13 @@ const STATUS_PATH = path.join(DATA_DIR, "status.json")
 const LOG_PATH = path.join(DATA_DIR, "bridge.log")
 const TARGET_PATH = path.join(DATA_DIR, "target.txt")
 const QUIET_PATH = path.join(DATA_DIR, "quiet.txt")
+// Only sessions created by WhatsApp are registered here. Nothing from the CLI
+// side can enter the bridge because there is no global event/hook subscription.
+const WA_SESSIONS_PATH = path.join(DATA_DIR, "wa-sessions.json")
+const PROMPT_POLL_MS = 2500
 
 const BOT_PREFIX = "🤖 *OpenCode*"
-const BRIDGE_VERSION = 22
+const BRIDGE_VERSION = 23
 
 function ensureDirs() {
   fs.mkdirSync(DATA_DIR, { recursive: true })
@@ -110,6 +114,9 @@ class WhatsAppBridge {
   selfLidJid?: string
   targetJidOverride?: string
   contexts = new Map<string, any>()
+  waSessionIDs = new Set<string>()
+  promptPollTimer?: ReturnType<typeof setInterval>
+  pollInFlight = false
   recentSessions = new Set<string>()
   sentMessageIds = new Set<string>()
   notifiedIds = new Set<string>()
@@ -165,6 +172,72 @@ class WhatsAppBridge {
     }, 4000)
   }
 
+  // Isolation is enforced here: no global event stream or tool hook is used.
+  // Only sessions created by WhatsApp are ever polled for prompts.
+  startPromptPollLoop() {
+    if (this.promptPollTimer) return
+    this.promptPollTimer = setInterval(() => {
+      if (this.isStale()) {
+        if (this.promptPollTimer) clearInterval(this.promptPollTimer)
+        this.promptPollTimer = undefined
+        return
+      }
+      void this.pollWASessions()
+    }, PROMPT_POLL_MS)
+  }
+
+  pollContext(): any {
+    return this.resolveCtx(this.chatSessionDir) || this.contexts.values().next().value
+  }
+
+  async pollWASessions(): Promise<void> {
+    if (this.pollInFlight) return
+    this.pollInFlight = true
+    const ctx = this.pollContext()
+    try {
+      for (const sessionID of this.waSessionIDs) {
+        await this.pollForms(sessionID, ctx)
+        await this.pollPermissions(sessionID, ctx)
+      }
+    } catch (err: any) {
+      logLine(`Prompt poll error: ${err?.message || err}`)
+    } finally {
+      this.pollInFlight = false
+    }
+  }
+
+  async pollForms(sessionID: string, ctx: any): Promise<void> {
+    const result = await this.runCliJson(`/api/session/${sessionID}/form`)
+    const forms = Array.isArray(result?.data) ? result.data : Array.isArray(result) ? result : []
+    const liveIDs = new Set<string>()
+    for (const form of forms) {
+      if (!form?.id) continue
+      liveIDs.add(form.id)
+      if (ctx) await this.handleFormCreated(form, ctx)
+    }
+    for (const item of [...this.pendingQueue]) {
+      if (item.kind === "form" && item.sessionID === sessionID && !liveIDs.has(item.formID)) {
+        this.removePendingForm(item.formID)
+      }
+    }
+  }
+
+  async pollPermissions(sessionID: string, ctx: any): Promise<void> {
+    const result = await this.runCliJson(`/api/session/${sessionID}/permission`)
+    const list = Array.isArray(result?.data) ? result.data : Array.isArray(result) ? result : []
+    const liveIDs = new Set<string>()
+    for (const perm of list) {
+      if (!perm?.id) continue
+      liveIDs.add(perm.id)
+      if (ctx) await this.handlePermissionAsked(perm, ctx)
+    }
+    for (const item of [...this.pendingQueue]) {
+      if (item.kind === "permission" && item.sessionID === sessionID && !liveIDs.has(item.requestID)) {
+        this.removePendingPermission(item.requestID)
+      }
+    }
+  }
+
   sessionFile() {
     return path.join(DATA_DIR, "chat-session.json")
   }
@@ -206,6 +279,7 @@ class WhatsAppBridge {
               this.chatSessionDir = ctx?.location?.directory
               this.saveChatSession()
             }
+            this.registerWASession(this.chatSessionID)
             return this.chatSessionID
           }
         }
@@ -219,6 +293,7 @@ class WhatsAppBridge {
     this.chatSessionID = info.id
     this.chatSessionDir = ctx?.location?.directory
     this.saveChatSession()
+    this.registerWASession(this.chatSessionID)
     logLine(`Created WhatsApp chat session ${this.chatSessionID}`)
     return this.chatSessionID
   }
@@ -275,6 +350,7 @@ class WhatsAppBridge {
     }
     return (Array.isArray(items) ? items : [])
       .filter((s: any) => s?.id && String(s.id).startsWith("ses"))
+      .filter((s: any) => this.isWASession(s.id))
       .map((s: any) => ({ id: String(s.id), title: String(s.title || s.id) }))
   }
 
@@ -417,6 +493,7 @@ class WhatsAppBridge {
           this.activeTag = name
         }
         this.activeSessionID = id
+        this.registerWASession(id)
         this.saveTags()
         await this.sendMessage(
           `${BOT_PREFIX}\n✅ Created session *${title}*\n${id}${name ? `\nTagged as *${name}*.` : ""}\nActive now — just send your instruction.`,
@@ -736,6 +813,8 @@ class WhatsAppBridge {
       this.pruneTimer = undefined
       if (this.inboxTimer) clearInterval(this.inboxTimer)
       this.inboxTimer = undefined
+      if (this.promptPollTimer) clearInterval(this.promptPollTimer)
+      this.promptPollTimer = undefined
       if (this.sock?.ev?.removeAllListeners) this.sock.ev.removeAllListeners()
       if (this.sock?.end) this.sock.end(undefined)
       logLine("Bridge stopped (replaced by newer plugin version)")
@@ -749,7 +828,42 @@ class WhatsAppBridge {
 
   constructor() {
     ensureDirs()
+    this.loadWASessions()
     this.restorePending()
+  }
+
+  loadWASessions() {
+    try {
+      const data = JSON.parse(fs.readFileSync(WA_SESSIONS_PATH, "utf8"))
+      if (Array.isArray(data)) {
+        for (const id of data) {
+          if (typeof id === "string" && id.startsWith("ses")) this.waSessionIDs.add(id)
+        }
+      }
+    } catch {
+      // no registry yet
+    }
+  }
+
+  saveWASessions() {
+    try {
+      ensureDirs()
+      fs.writeFileSync(WA_SESSIONS_PATH, JSON.stringify([...this.waSessionIDs], null, 2), "utf8")
+    } catch {
+      // ignore
+    }
+  }
+
+  registerWASession(id?: string | null) {
+    if (typeof id !== "string" || !id.startsWith("ses")) return
+    if (this.waSessionIDs.has(id)) return
+    this.waSessionIDs.add(id)
+    this.saveWASessions()
+    logLine(`Registered WhatsApp session ${id}`)
+  }
+
+  isWASession(id?: string | null): boolean {
+    return typeof id === "string" && this.waSessionIDs.has(id)
   }
 
   resolveCtx(dir?: string): any {
@@ -1908,60 +2022,11 @@ async function whatsappPlugin(ctx: any) {
     void bridge.start()
     bridge.startPruneLoop()
     bridge.startInboxLoop()
+    // Per-session polling replaces the global event stream and tool hook.
+    // No CLI-created session can reach the bridge this way.
+    bridge.startPromptPollLoop()
 
-    // 1. Subscribe to form and permission events
-    const controller = new AbortController()
-    void (async () => {
-      try {
-        for await (const event of ctx.event.subscribe({
-          types: [
-            "form.created",
-            "form.replied",
-            "form.cancelled",
-            "permission.asked",
-            "permission.replied",
-            "session.execution.succeeded",
-            "session.execution.failed",
-            "session.execution.interrupted",
-          ],
-          signal: controller.signal,
-        })) {
-          if (event.type === "form.created") {
-            await bridge.handleFormCreated(event.data?.form, ctx)
-          } else if (event.type === "form.replied" || event.type === "form.cancelled") {
-            if (event.data?.id) bridge.removePendingForm(event.data.id)
-          } else if (event.type === "permission.asked") {
-            await bridge.handlePermissionAsked(event.data, ctx)
-          } else if (event.type === "permission.replied") {
-            if (event.data?.id) bridge.removePendingPermission(event.data.id)
-          } else if (
-            event.type === "session.execution.succeeded" ||
-            event.type === "session.execution.failed" ||
-            event.type === "session.execution.interrupted"
-          ) {
-            await bridge.handleExecutionDone(event, ctx)
-          }
-        }
-      } catch (err: any) {
-        if (!controller.signal.aborted) {
-          logLine(`Event stream error in ${dir}: ${err?.message || err}`)
-        }
-      }
-    })()
-
-    // 2. Fallback hook for `question` tool execution
-    let toolHook: any
-    try {
-      toolHook = await ctx.tool.hook("execute.before", async (event: any) => {
-        if (event.tool === "question") {
-          void bridge.handleQuestionToolFallback(event.sessionID, event.input, ctx)
-        }
-      })
-    } catch (err: any) {
-      logLine(`Tool hook registration error: ${err?.message || err}`)
-    }
-
-    // 3. Register `/whatsapp` command to check status or send a test notification
+    // Register `/whatsapp` command to check status or send a test notification
     let cmdReg: any
     try {
       cmdReg = await ctx.command.transform((editor: any) => {
@@ -2018,9 +2083,7 @@ async function whatsappPlugin(ctx: any) {
     }
 
     return async () => {
-      controller.abort()
       bridge.contexts.delete(dir)
-      if (toolHook?.dispose) await toolHook.dispose()
       if (cmdReg?.dispose) await cmdReg.dispose()
       if (toolReg?.dispose) await toolReg.dispose()
     }
