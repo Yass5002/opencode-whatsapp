@@ -34,7 +34,7 @@ const SESSION_FOLDERS_PATH = path.join(DATA_DIR, "session-folders.json")
 const PROMPT_POLL_MS = 2500
 
 const BOT_PREFIX = ""
-const BRIDGE_VERSION = 31
+const BRIDGE_VERSION = 32
 
 function ensureDirs() {
   fs.mkdirSync(DATA_DIR, { recursive: true })
@@ -664,11 +664,21 @@ class WhatsAppBridge {
     }
 
     let reply = ""
-    let lastError = ""
+    let failed = false
     let shapeLogged = false
     const deadline = Date.now() + 240_000
     while (Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 2000))
+      try {
+        const found = await ctx.session.get({ sessionID })
+        const info = found?.data ?? found
+        if (info?.outcome === "failed") {
+          failed = true
+          break
+        }
+      } catch {
+        // ignore; keep polling messages
+      }
       const list = await this.readSessionMessages(ctx, sessionID, !shapeLogged)
       if (!shapeLogged) {
         shapeLogged = true
@@ -688,16 +698,22 @@ class WhatsAppBridge {
         const completed = Boolean(message?.time?.completed ?? message?.info?.time?.completed)
         const idleAfter = list.slice(assistantIndex + 1).some((m: any) => (m?.type ?? m?.info?.role) === "idle")
         if (created >= startedAt - 2000 && (completed || idleAfter)) {
-          reply = this.extractAssistantText([message])
-          if (!reply) reply = "Done."
-          break
+          const text = this.extractAssistantText([message])
+          if (text) {
+            reply = text
+            break
+          }
+          // Reasoning-only or empty assistant output is not an answer; keep waiting.
         }
       }
-      void last
     }
 
+    if (failed) {
+      await this.sendMessage(`The model failed to respond. Send \`$models\` to pick another one.`)
+      return
+    }
     if (!reply) {
-      await this.sendMessage(`Still working on it — send *$status* to check again.`)
+      await this.sendMessage(`No reply from the model — send \`$models\` to switch.`)
       return
     }
     logLine(`Reply preview: ${reply.slice(0, 120).replace(/\s+/g, " ")}`)
@@ -753,7 +769,8 @@ class WhatsAppBridge {
           const cache = c?.cache ?? {}
           return c && c.input === 0 && c.output === 0 && cache.read === 0 && cache.write === 0
         })
-        .filter((m: any) => m?.id !== "seaglass-alpha-free")
+        // Tested 2026-11-30: these free models fail upstream ("Model is unavailable").
+        .filter((m: any) => !["seaglass-alpha-free", "tidepool-alpha-free"].includes(m?.id))
         .map((m: any) => ({ id: m.id, providerID: m.providerID, name: m.name || m.id, variant: m.variant }))
       logLine(`Free models loaded: ${this.freeModels.length}`)
     } catch (err: any) {
