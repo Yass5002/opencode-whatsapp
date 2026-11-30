@@ -34,7 +34,7 @@ const SESSION_FOLDERS_PATH = path.join(DATA_DIR, "session-folders.json")
 const PROMPT_POLL_MS = 2500
 
 const BOT_PREFIX = ""
-const BRIDGE_VERSION = 32
+const BRIDGE_VERSION = 33
 
 function ensureDirs() {
   fs.mkdirSync(DATA_DIR, { recursive: true })
@@ -673,8 +673,12 @@ class WhatsAppBridge {
         const found = await ctx.session.get({ sessionID })
         const info = found?.data ?? found
         if (info?.outcome === "failed") {
-          failed = true
-          break
+          const updated = Number(info?.time?.updated ?? info?.time?.busy ?? 0)
+          // Ignore a failure left over from an earlier turn.
+          if (updated >= startedAt - 2000) {
+            failed = true
+            break
+          }
         }
       } catch {
         // ignore; keep polling messages
