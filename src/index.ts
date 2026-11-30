@@ -21,9 +21,11 @@ const QR_PNG_PATH = path.join(DATA_DIR, "qr.png")
 const QR_HTML_PATH = path.join(DATA_DIR, "qr.html")
 const STATUS_PATH = path.join(DATA_DIR, "status.json")
 const LOG_PATH = path.join(DATA_DIR, "bridge.log")
+const TARGET_PATH = path.join(DATA_DIR, "target.txt")
+const QUIET_PATH = path.join(DATA_DIR, "quiet.txt")
 
-const BOT_PREFIX = "ðŸ¤– *OpenCode*"
-const BRIDGE_VERSION = 16
+const BOT_PREFIX = "🤖 *OpenCode*"
+const BRIDGE_VERSION = 22
 
 function ensureDirs() {
   fs.mkdirSync(DATA_DIR, { recursive: true })
@@ -300,15 +302,15 @@ class WhatsAppBridge {
         [
           `${BOT_PREFIX}\n*WhatsApp commands*`,
           "",
-          "`ls` â€” list sessions (numbered)",
-          "`<number>` â€” work in that session",
-          "`tag <number> <name>` â€” give a session a tag",
-          "`@name <instruction>` â€” one message to a tagged session",
-          "`use <name>` â€” make a tag active (or `use none`)",
-          "`new <name> <title>` â€” create a new session",
-          "`where` â€” show the active session",
-          "`status` â€” bridge + pending prompts",
-          "`resend` â€” re-send the current question",
+          "`ls` — list sessions (numbered)",
+          "`<number>` — work in that session",
+          "`tag <number> <name>` — give a session a tag",
+          "`@name <instruction>` — one message to a tagged session",
+          "`use <name>` — make a tag active (or `use none`)",
+          "`new <name> <title>` — create a new session",
+          "`where` — show the active session",
+          "`status` — bridge + pending prompts",
+          "`resend` — re-send the current question",
         ].join("\n"),
       )
       return true
@@ -325,7 +327,7 @@ class WhatsAppBridge {
       sessions.forEach((s, i) => {
         const tag = this.tagNameFor(s.id)
         const active = this.activeSessionID === s.id
-        lines.push(`*${i + 1}.*${active ? " âœ…" : ""} ${tag ? `[${tag}] ` : ""}${s.title}`)
+        lines.push(`*${i + 1}.*${active ? " ✅" : ""} ${tag ? `[${tag}] ` : ""}${s.title}`)
       })
       lines.push(
         "",
@@ -350,7 +352,7 @@ class WhatsAppBridge {
       this.sessionTags[name] = sessionID
       this.saveTags()
       const title = (await this.listSessions(ctx)).find((s) => s.id === sessionID)?.title || sessionID
-      await this.sendMessage(`${BOT_PREFIX}\nâœ… Tagged session *${index}* as *${name}*\n${title}`)
+      await this.sendMessage(`${BOT_PREFIX}\n✅ Tagged session *${index}* as *${name}*\n${title}`)
       return true
     }
 
@@ -363,7 +365,7 @@ class WhatsAppBridge {
       delete this.sessionTags[name.replace(/^[@#]/, "")]
       if (this.activeTag === name) this.activeTag = undefined
       this.saveTags()
-      await this.sendMessage(`${BOT_PREFIX}\nâœ… Removed tag *${name}*`)
+      await this.sendMessage(`${BOT_PREFIX}\n✅ Removed tag *${name}*`)
       return true
     }
 
@@ -373,7 +375,7 @@ class WhatsAppBridge {
         this.activeTag = undefined
         this.activeSessionID = undefined
         this.saveTags()
-        await this.sendMessage(`${BOT_PREFIX}\nâœ… Cleared the active session. Messages go to the WhatsApp chat session.`)
+        await this.sendMessage(`${BOT_PREFIX}\n✅ Cleared the active session. Messages go to the WhatsApp chat session.`)
         return true
       }
       const id = this.resolveTag(name)
@@ -384,7 +386,7 @@ class WhatsAppBridge {
       this.activeTag = name.replace(/^[@#]/, "")
       this.activeSessionID = id
       this.saveTags()
-      await this.sendMessage(`${BOT_PREFIX}\nâœ… Now sending messages to *${this.activeTag}*`)
+      await this.sendMessage(`${BOT_PREFIX}\n✅ Now sending messages to *${this.activeTag}*`)
       return true
     }
 
@@ -394,10 +396,10 @@ class WhatsAppBridge {
         const title = sessions.find((s) => s.id === this.activeSessionID)?.title || this.activeSessionID
         const tag = this.tagNameFor(this.activeSessionID)
         await this.sendMessage(
-          `${BOT_PREFIX}\nðŸŽ¯ Active session: ${tag ? `*${tag}* â€” ` : ""}${title}\n\`use none\` to clear.`,
+          `${BOT_PREFIX}\n🎯 Active session: ${tag ? `*${tag}* — ` : ""}${title}\n\`use none\` to clear.`,
         )
       } else {
-        await this.sendMessage(`${BOT_PREFIX}\nðŸŽ¯ Active: WhatsApp chat session (no session selected)`)
+        await this.sendMessage(`${BOT_PREFIX}\n🎯 Active: WhatsApp chat session (no session selected)`)
       }
       return true
     }
@@ -417,10 +419,10 @@ class WhatsAppBridge {
         this.activeSessionID = id
         this.saveTags()
         await this.sendMessage(
-          `${BOT_PREFIX}\nâœ… Created session *${title}*\n${id}${name ? `\nTagged as *${name}*.` : ""}\nActive now â€” just send your instruction.`,
+          `${BOT_PREFIX}\n✅ Created session *${title}*\n${id}${name ? `\nTagged as *${name}*.` : ""}\nActive now — just send your instruction.`,
         )
       } catch (err: any) {
-        await this.sendMessage(`${BOT_PREFIX}\nâŒ Could not create a session: ${String(err?.message || err).slice(0, 200)}`)
+        await this.sendMessage(`${BOT_PREFIX}\n❌ Could not create a session: ${String(err?.message || err).slice(0, 200)}`)
       }
       return true
     }
@@ -450,7 +452,7 @@ class WhatsAppBridge {
     this.saveTags()
     const title = (await this.listSessions(ctx)).find((s) => s.id === sessionID)?.title || sessionID
     await this.sendMessage(
-      `${BOT_PREFIX}\nâœ… Switched to *${title}*\n${this.activeTag ? `Tag: *${this.activeTag}*\n` : ""}Send your instruction now.`,
+      `${BOT_PREFIX}\n✅ Switched to *${title}*\n${this.activeTag ? `Tag: *${this.activeTag}*\n` : ""}Send your instruction now.`,
     )
     return true
   }
@@ -650,7 +652,7 @@ class WhatsAppBridge {
         const idleAfter = list.slice(assistantIndex + 1).some((m: any) => (m?.type ?? m?.info?.role) === "idle")
         if (created >= startedAt - 2000 && (completed || idleAfter)) {
           reply = this.extractAssistantText([message])
-          if (!reply) reply = "âœ… Done."
+          if (!reply) reply = "✅ Done."
           break
         }
       }
@@ -658,7 +660,7 @@ class WhatsAppBridge {
     }
 
     if (!reply) {
-      await this.sendMessage(`${BOT_PREFIX}\nâ³ Still working on it â€” send *status* to check again.`)
+      await this.sendMessage(`${BOT_PREFIX}\n⏳ Still working on it — send *status* to check again.`)
       return
     }
     logLine(`Reply preview: ${reply.slice(0, 120).replace(/\s+/g, " ")}`)
@@ -704,7 +706,7 @@ class WhatsAppBridge {
       this.resolveCtx(this.contexts.values().next().value) ||
       this.contexts.values().next().value
     if (!ctx) {
-      await this.sendMessage(`${BOT_PREFIX}\nâŒ No OpenCode location is loaded yet. Try again in a moment.`)
+      await this.sendMessage(`${BOT_PREFIX}\n❌ No OpenCode location is loaded yet. Try again in a moment.`)
       return
     }
     await this.routeText(text, ctx)
@@ -836,6 +838,12 @@ class WhatsAppBridge {
 
   getTargetJid(): string | undefined {
     if (this.targetJidOverride) return this.targetJidOverride
+    try {
+      const digits = fs.readFileSync(TARGET_PATH, "utf8").replace(/\D/g, "")
+      if (digits) return `${digits}@s.whatsapp.net`
+    } catch {
+      // no target file configured
+    }
     return this.selfPhoneJid || this.selfLidJid
   }
 
@@ -843,7 +851,7 @@ class WhatsAppBridge {
     const remoteJid = normalizeJid(msg?.key?.remoteJid)
     const remoteJidAlt = normalizeJid(msg?.key?.remoteJidAlt)
     const candidates = [remoteJid, remoteJidAlt].filter(Boolean) as string[]
-    const allowed = [this.targetJidOverride, this.selfPhoneJid, this.selfLidJid].filter(Boolean) as string[]
+    const allowed = [this.getTargetJid(), this.selfPhoneJid, this.selfLidJid].filter(Boolean) as string[]
     return candidates.some((c) => allowed.includes(c))
   }
 
@@ -868,7 +876,7 @@ class WhatsAppBridge {
         ...(version ? { version } : {}),
         auth: state,
         logger: pino({ level: "silent" }) as any,
-        browser: Browsers.windows("OpenCode"),
+        browser: Browsers.ubuntu("Chrome"),
         printQRInTerminal: false,
         markOnlineOnConnect: false,
         syncFullHistory: false,
@@ -878,9 +886,26 @@ class WhatsAppBridge {
 
       sock.ev.on("creds.update", saveCreds)
 
+      let pairingRequested = false
       sock.ev.on("connection.update", async (update: any) => {
         if (this.isStale()) return
+        // Ignore events from a socket we have already replaced; otherwise a
+        // late "close" from the old socket resets state and reconnects in a loop.
+        if (this.sock !== sock) return
         const { connection, lastDisconnect, qr } = update
+
+        const pairingPhone = (process.env.OPENCODE_WHATSAPP_PAIRING_PHONE || "").replace(/[^0-9]/g, "")
+        if (qr && pairingPhone && !state.creds.registered && !pairingRequested) {
+          pairingRequested = true
+          try {
+            const code = await sock.requestPairingCode(pairingPhone)
+            logLine(`Pairing code for ${pairingPhone}: ${code}`)
+            fs.writeFileSync(path.join(DATA_DIR, "pairing_code.txt"), code, "utf8")
+            writeStatus({ state: "pairing_code", pairingCode: code, pairingPhone })
+          } catch (err: any) {
+            logLine(`Failed to request pairing code: ${err?.message || err}`)
+          }
+        }
 
         if (qr) {
           logLine("QR code received; generating qr.png and qr.html")
@@ -914,7 +939,7 @@ class WhatsAppBridge {
     <img src="${dataUrl}" alt="WhatsApp QR Code" />
     <ol class="steps">
       <li>Open <b>WhatsApp</b> on your phone</li>
-      <li>Tap <b>Menu (â‹®)</b> or <b>Settings</b> &rarr; <b>Linked Devices</b></li>
+      <li>Tap <b>Menu (⋮)</b> or <b>Settings</b> &rarr; <b>Linked Devices</b></li>
       <li>Tap <b>Link a Device</b> and scan this code</li>
     </ol>
   </div>
@@ -932,6 +957,11 @@ class WhatsAppBridge {
         }
 
         if (connection === "open") {
+          // A reconnect scheduled by an earlier close is no longer needed.
+          if (this.reconnectTimer) {
+            clearTimeout(this.reconnectTimer)
+            this.reconnectTimer = undefined
+          }
           this.connecting = false
           this.connected = true
           this.selfPhoneJid = normalizeJid(sock.user?.id)
@@ -948,7 +978,7 @@ class WhatsAppBridge {
           try {
             fs.writeFileSync(
               QR_HTML_PATH,
-              `<!doctype html><html><head><meta charset="utf-8"/><title>WhatsApp Connected</title><style>body{font-family:system-ui,sans-serif;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}.card{background:#1e293b;border:1px solid #22c55e;border-radius:16px;padding:32px;text-align:center;max-width:420px}h1{color:#4ade80;margin:0 0 12px}p{color:#cbd5e1;font-size:15px;line-height:1.5}</style></head><body><div class="card"><h1>âœ… WhatsApp Connected!</h1><p>OpenCode is now linked to <b>${this.selfPhoneJid || "your WhatsApp"}</b>.<br/><br/>Whenever OpenCode has a question or needs permission, it will message you on WhatsApp.</p></div></body></html>`,
+              `<!doctype html><html><head><meta charset="utf-8"/><title>WhatsApp Connected</title><style>body{font-family:system-ui,sans-serif;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}.card{background:#1e293b;border:1px solid #22c55e;border-radius:16px;padding:32px;text-align:center;max-width:420px}h1{color:#4ade80;margin:0 0 12px}p{color:#cbd5e1;font-size:15px;line-height:1.5}</style></head><body><div class="card"><h1>✅ WhatsApp Connected!</h1><p>OpenCode is now linked to <b>${this.selfPhoneJid || "your WhatsApp"}</b>.<br/><br/>Whenever OpenCode has a question or needs permission, it will message you on WhatsApp.</p></div></body></html>`,
               "utf8",
             )
             const welcomedFlag = path.join(DATA_DIR, "welcomed.flag")
@@ -956,7 +986,7 @@ class WhatsAppBridge {
               fs.writeFileSync(welcomedFlag, new Date().toISOString(), "utf8")
               setTimeout(() => {
                 void this.sendMessage(
-                  `${BOT_PREFIX}\nâœ… *Connected to OpenCode!*\nWhenever OpenCode has a question or needs permission, it will message you here.\n\nYou can reply directly with the option number (e.g. *1*) or type your own answer.`,
+                  `${BOT_PREFIX}\n✅ *Connected to OpenCode!*\nWhenever OpenCode has a question or needs permission, it will message you here.\n\nYou can reply directly with the option number (e.g. *1*) or type your own answer.`,
                 )
               }, 1500)
             }
@@ -1208,14 +1238,14 @@ class WhatsAppBridge {
       /^(take |send |get |show )?(me )?(a )?(desktop |screen )?(screenshot|screen shot|screen capture)$/.test(clean)
     if (!wants) return false
 
-    await this.sendMessage(`${BOT_PREFIX}\nðŸ“¸ Capturing the screenâ€¦`)
+    await this.sendMessage(`${BOT_PREFIX}\n📸 Capturing the screen…`)
     const file = await this.captureScreen()
     if (!file) {
-      await this.sendMessage(`${BOT_PREFIX}\nâŒ Could not capture the screen on this machine.`)
+      await this.sendMessage(`${BOT_PREFIX}\n❌ Could not capture the screen on this machine.`)
       return true
     }
     const ok = await this.sendFile(file, "Desktop screenshot")
-    if (!ok) await this.sendMessage(`${BOT_PREFIX}\nâŒ Captured the screen but could not send the image.`)
+    if (!ok) await this.sendMessage(`${BOT_PREFIX}\n❌ Captured the screen but could not send the image.`)
     return true
   }
 
@@ -1246,7 +1276,7 @@ class WhatsAppBridge {
     if (field.options && field.options.length > 0) {
       lines.push("")
       field.options.forEach((opt, idx) => {
-        const detail = opt.description ? ` â€” ${opt.description}` : ""
+        const detail = opt.description ? ` — ${opt.description}` : ""
         lines.push(`*${idx + 1}.* ${opt.label}${detail}`)
       })
       if (field.type === "multiselect") {
@@ -1293,7 +1323,7 @@ class WhatsAppBridge {
     this.persistPending()
 
     const projectName = path.basename(ctx?.location?.directory || "") || "OpenCode"
-    const header = `${BOT_PREFIX} â€” *${projectName}*\n`
+    const header = `${BOT_PREFIX} — *${projectName}*\n`
     const body = this.formatFieldPrompt(fields[0], 0, fields.length)
     await this.sendMessage(`${header}\n${body}`)
   }
@@ -1314,13 +1344,13 @@ class WhatsAppBridge {
     this.notifiedIds.add(hash)
 
     const projectName = path.basename(ctx?.location?.directory || "") || "OpenCode"
-    const lines: string[] = [`${BOT_PREFIX} â€” *${projectName}*`]
+    const lines: string[] = [`${BOT_PREFIX} — *${projectName}*`]
     questions.forEach((q: any, qIdx: number) => {
       const qHeader = q.header ? `[${q.header}] ` : ""
       lines.push(`\n*${questions.length > 1 ? `Q${qIdx + 1}: ` : ""}${qHeader}${q.question}*`)
       if (Array.isArray(q.options)) {
         q.options.forEach((opt: any, oIdx: number) => {
-          lines.push(`*${oIdx + 1}.* ${opt.label}${opt.description ? ` â€” ${opt.description}` : ""}`)
+          lines.push(`*${oIdx + 1}.* ${opt.label}${opt.description ? ` — ${opt.description}` : ""}`)
         })
       }
     })
@@ -1353,7 +1383,7 @@ class WhatsAppBridge {
 
     const projectName = path.basename(ctx?.location?.directory || "") || "OpenCode"
     const lines = [
-      `${BOT_PREFIX} â€” *Permission Needed (${projectName})*`,
+      `${BOT_PREFIX} — *Permission Needed (${projectName})*`,
       "",
       `Action: \`${data.action}\``,
       pending.resources.length ? `Resources: \`${pending.resources.join(", ")}\`` : "",
@@ -1371,6 +1401,9 @@ class WhatsAppBridge {
   // Notify WhatsApp when a session finishes a task, so the user hears back
   // even when the run was not started from WhatsApp.
   async handleExecutionDone(event: any, ctx: any) {
+    // When quiet.txt exists, do not broadcast completed sessions to WhatsApp.
+    // Questions and permission prompts are still forwarded.
+    if (fs.existsSync(QUIET_PATH)) return
     try {
       const data = event?.data || {}
       const sessionID = data.sessionID || data.id
@@ -1461,7 +1494,7 @@ class WhatsAppBridge {
     const active = this.pendingQueue[this.pendingQueue.length - 1]
     if (!active) {
       await this.sendMessage(
-        `${BOT_PREFIX}\nâœ… Nothing is waiting on you right now. OpenCode has no unanswered question or permission request.`,
+        `${BOT_PREFIX}\n✅ Nothing is waiting on you right now. OpenCode has no unanswered question or permission request.`,
       )
       return
     }
@@ -1583,10 +1616,10 @@ class WhatsAppBridge {
       this.removePendingPermission(active.requestID)
       const ok = await this.submitPermissionReply(active, decision)
       if (ok) {
-        await this.sendMessage(`${BOT_PREFIX}\nâœ… Permission *${decision}* submitted.`)
+        await this.sendMessage(`${BOT_PREFIX}\n✅ Permission *${decision}* submitted.`)
       } else {
         await this.sendMessage(
-          `${BOT_PREFIX}\nâŒ Could not submit the permission reply â€” it may have already been answered in OpenCode.`,
+          `${BOT_PREFIX}\n❌ Could not submit the permission reply — it may have already been answered in OpenCode.`,
         )
       }
       return
@@ -1608,10 +1641,10 @@ class WhatsAppBridge {
         this.removePendingForm(active.formID)
         const ok = await this.submitFormReply(active)
         if (ok) {
-          await this.sendMessage(`${BOT_PREFIX}\nâœ… Answer submitted to OpenCode!`)
+          await this.sendMessage(`${BOT_PREFIX}\n✅ Answer submitted to OpenCode!`)
         } else {
           await this.sendMessage(
-            `${BOT_PREFIX}\nâŒ Could not submit that answer â€” the question may have already been answered in OpenCode.`,
+            `${BOT_PREFIX}\n❌ Could not submit that answer — the question may have already been answered in OpenCode.`,
           )
         }
       }
@@ -1858,19 +1891,19 @@ function getBridge(): WhatsAppBridge {
   return bridge
 }
 
-export default {
-  id: "whatsapp",
-  async setup(ctx: any) {
+async function whatsappPlugin(ctx: any) {
     const bridge = getBridge()
     bridge.loadTags()
     const dir = ctx?.location?.directory || "default"
     bridge.contexts.set(dir, ctx)
     void bridge.pruneStale()
 
-    if (typeof ctx?.options?.targetNumber === "string" && ctx.options.targetNumber.trim()) {
-      const digits = ctx.options.targetNumber.replace(/\D/g, "")
+    const targetEnv = process.env.OPENCODE_WHATSAPP_TARGET_NUMBER || ctx?.options?.targetNumber
+    if (typeof targetEnv === "string" && targetEnv.trim()) {
+      const digits = targetEnv.replace(/\D/g, "")
       if (digits) bridge.targetJidOverride = `${digits}@s.whatsapp.net`
     }
+    logLine(`Plugin ctx keys: ${Object.keys(ctx || {}).join(", ")}`)
 
     void bridge.start()
     bridge.startPruneLoop()
@@ -1937,11 +1970,11 @@ export default {
           description: "Check WhatsApp connection status or send a test WhatsApp message",
           execute: async ({ sessionID }: any) => {
             const sent = await bridge.sendMessage(
-              `${BOT_PREFIX}\nðŸ”” Test notification from OpenCode! Your WhatsApp question bridge is working.`,
+              `${BOT_PREFIX}\n🔔 Test notification from OpenCode! Your WhatsApp question bridge is working.`,
             )
             const statusText = bridge.connected
-              ? `âœ… WhatsApp is connected (${bridge.getTargetJid()}) and a test message was sent!`
-              : `â³ WhatsApp is not linked yet. Scan the QR code at: ${QR_HTML_PATH}`
+              ? `✅ WhatsApp is connected (${bridge.getTargetJid()}) and a test message was sent!`
+              : `⏳ WhatsApp is not linked yet. Scan the QR code at: ${QR_HTML_PATH}`
             await ctx.session.synthetic({
               sessionID,
               text: statusText,
@@ -1991,5 +2024,11 @@ export default {
       if (cmdReg?.dispose) await cmdReg.dispose()
       if (toolReg?.dispose) await toolReg.dispose()
     }
-  },
+}
+
+export default {
+  id: "whatsapp",
+  setup: whatsappPlugin,
+  // Compatibility with older OpenCode loaders that still call server()
+  server: whatsappPlugin,
 }
