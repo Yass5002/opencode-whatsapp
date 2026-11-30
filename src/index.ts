@@ -33,8 +33,8 @@ const AGENTS_TEMPLATE_PATH = path.join(DATA_DIR, "AGENTS.md")
 const SESSION_FOLDERS_PATH = path.join(DATA_DIR, "session-folders.json")
 const PROMPT_POLL_MS = 2500
 
-const BOT_PREFIX = "🤖 *OpenCode*"
-const BRIDGE_VERSION = 28
+const BOT_PREFIX = ""
+const BRIDGE_VERSION = 29
 
 function ensureDirs() {
   fs.mkdirSync(DATA_DIR, { recursive: true })
@@ -362,7 +362,7 @@ class WhatsAppBridge {
       const lines = ["*Last 5 sessions*", ""]
       sessions.forEach((s, i) => {
         const active = this.activeSessionID === s.id
-        lines.push(`*$${i + 1}.*${active ? " ✅" : ""} ${s.title}`)
+        lines.push(`*$${i + 1}.*${active ? " (active)" : ""} ${s.title}`)
       })
       lines.push("", "_Send `$<number>` to switch._")
       await this.sendMessage(`${BOT_PREFIX}\n${lines.join("\n")}`)
@@ -380,14 +380,14 @@ class WhatsAppBridge {
       this.activeSessionID = id
       this.saveTags()
       const title = (await this.listSessions(ctx)).find((s) => s.id === id)?.title || id
-      await this.sendMessage(`${BOT_PREFIX}\n✅ Switched to *${title}*`)
+      await this.sendMessage(`Switched to *${title}*`)
       return true
     }
 
     if (cmd === "clear") {
       this.activeSessionID = undefined
       this.saveTags()
-      await this.sendMessage(`${BOT_PREFIX}\n✅ Detached. Your next message starts a new session.`)
+      await this.sendMessage(`Detached. Your next message starts a new session.`)
       return true
     }
 
@@ -412,9 +412,9 @@ class WhatsAppBridge {
             this.saveSessionFolders()
           }
         }
-        await this.sendMessage(`${BOT_PREFIX}\n✅ Renamed to *${name}*`)
+        await this.sendMessage(`Renamed to *${name}*`)
       } catch (err: any) {
-        await this.sendMessage(`${BOT_PREFIX}\n❌ Rename failed: ${String(err?.message || err).slice(0, 200)}`)
+        await this.sendMessage(`Rename failed: ${String(err?.message || err).slice(0, 200)}`)
       }
       return true
     }
@@ -436,19 +436,19 @@ class WhatsAppBridge {
     }
 
     if (cmd === "screenshot") {
-      await this.sendMessage(`${BOT_PREFIX}\n📸 Capturing the screen…`)
+      await this.sendMessage(`Capturing screen…`)
       const file = await this.captureScreen()
-      if (!file) await this.sendMessage(`${BOT_PREFIX}\n❌ Could not capture the screen.`)
-      else if (!(await this.sendFile(file, "Desktop screenshot"))) await this.sendMessage(`${BOT_PREFIX}\n❌ Could not send the image.`)
+      if (!file) await this.sendMessage(`Could not capture the screen.`)
+      else if (!(await this.sendFile(file, "Desktop screenshot"))) await this.sendMessage(`Could not send the image.`)
       return true
     }
 
     if (cmd === "new") {
       try {
         const id = await this.createNamedSession(ctx)
-        await this.sendMessage(`${BOT_PREFIX}\n✅ Created session *${this.folderNameFor(id)}*\nActive now — just send your instruction.`)
+        await this.sendMessage(`Created session *${this.folderNameFor(id)}*\nActive now — just send your instruction.`)
       } catch (err: any) {
-        await this.sendMessage(`${BOT_PREFIX}\n❌ Could not create a session: ${String(err?.message || err).slice(0, 200)}`)
+        await this.sendMessage(`Could not create a session: ${String(err?.message || err).slice(0, 200)}`)
       }
       return true
     }
@@ -646,7 +646,7 @@ class WhatsAppBridge {
         const idleAfter = list.slice(assistantIndex + 1).some((m: any) => (m?.type ?? m?.info?.role) === "idle")
         if (created >= startedAt - 2000 && (completed || idleAfter)) {
           reply = this.extractAssistantText([message])
-          if (!reply) reply = "✅ Done."
+          if (!reply) reply = "Done."
           break
         }
       }
@@ -654,23 +654,62 @@ class WhatsAppBridge {
     }
 
     if (!reply) {
-      await this.sendMessage(`${BOT_PREFIX}\n⏳ Still working on it — send *status* to check again.`)
+      await this.sendMessage(`Still working on it — send *$status* to check again.`)
       return
     }
     logLine(`Reply preview: ${reply.slice(0, 120).replace(/\s+/g, " ")}`)
-    await this.sendChunked(reply, opts?.label)
+    const footer = await this.buildFooter(ctx, sessionID)
+    await this.sendChunked(reply, footer)
   }
 
-  async sendChunked(text: string, label?: string) {
-    const prefix = label ? `[${label}]\n` : ""
-    const limit = 3500
+  async buildFooter(ctx: any, sessionID?: string): Promise<string> {
+    try {
+      if (!sessionID) return ""
+      const found = await ctx.session.get({ sessionID })
+      const info = found?.data ?? found
+      let model: any
+      let ref = info?.model
+      if (ref && typeof ctx.model?.list === "function") {
+        const list = await ctx.model.list()
+        const items = Array.isArray(list) ? list : (list?.data ?? [])
+        model = items.find((m: any) => m?.id === ref.id && m?.providerID === ref.providerID)
+      }
+      if (!model && typeof ctx.model?.default === "function") {
+        const d = await ctx.model.default()
+        model = d?.data ?? d
+        ref = ref || model
+      }
+      const name = model?.name || ref?.id || model?.id || "model"
+      const limit = Number(model?.limit?.context || 0)
+      const messages = await this.readSessionMessages(ctx, sessionID)
+      let last: any
+      for (let i = messages.length - 1; i >= 0; i--) {
+        const role = messages[i]?.info?.role ?? messages[i]?.type
+        if (role === "assistant") {
+          last = messages[i]
+          break
+        }
+      }
+      const t = last?.info?.tokens ?? last?.tokens ?? {}
+      const used = Number(t.input || 0) + Number(t.cache?.read || 0) + Number(t.cache?.write || 0)
+      const fmt = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}m` : n >= 1000 ? `${(n / 1000).toFixed(0)}k` : `${n}`)
+      const ctxText = limit > 0 ? `${Math.round((used / limit) * 100)}% (${fmt(used)}/${fmt(limit)})` : fmt(used)
+      return `_${name} · ctx ${ctxText}_`
+    } catch {
+      return ""
+    }
+  }
+
+  async sendChunked(text: string, footer = "") {
+    const limit = 3500 - footer.length - 2
     if (text.length <= limit) {
-      await this.sendMessage(`${BOT_PREFIX}\n${prefix}${text}`)
+      await this.sendMessage(footer ? `${text}\n\n${footer}` : text)
       return
     }
     for (let i = 0; i < text.length; i += limit) {
       const chunk = text.slice(i, i + limit)
-      await this.sendMessage(`${BOT_PREFIX}\n${prefix}${chunk}`)
+      const last = i + limit >= text.length
+      await this.sendMessage(last && footer ? `${chunk}\n\n${footer}` : chunk)
       await new Promise((r) => setTimeout(r, 350))
     }
   }
@@ -698,7 +737,7 @@ class WhatsAppBridge {
       this.resolveCtx(this.contexts.values().next().value) ||
       this.contexts.values().next().value
     if (!ctx) {
-      await this.sendMessage(`${BOT_PREFIX}\n❌ No OpenCode location is loaded yet. Try again in a moment.`)
+      await this.sendMessage(`No OpenCode location is loaded yet. Try again in a moment.`)
       return
     }
     await this.routeText(text, ctx)
@@ -1093,7 +1132,7 @@ class WhatsAppBridge {
               fs.writeFileSync(welcomedFlag, new Date().toISOString(), "utf8")
               setTimeout(() => {
                 void this.sendMessage(
-                  `${BOT_PREFIX}\n✅ *Connected to OpenCode!*\nWhenever OpenCode has a question or needs permission, it will message you here.\n\nYou can reply directly with the option number (e.g. *1*) or type your own answer.`,
+                  `Connected. Questions and permissions will arrive here.\n\nReply with the option number or type your own answer.`,
                 )
               }, 1500)
             }
@@ -1172,7 +1211,7 @@ class WhatsAppBridge {
       logLine("Cannot send WhatsApp message: no target JID")
       return false
     }
-    const fullText = text.startsWith(BOT_PREFIX) ? text : `${BOT_PREFIX}\n${text}`
+    const fullText = text.replace(/^\n+/, "")
 
     for (let attempt = 1; attempt <= 5; attempt++) {
       if (!this.connected || !this.sock) {
@@ -1343,14 +1382,14 @@ class WhatsAppBridge {
       /^(take |send |get |show )?(me )?(a )?(desktop |screen )?(screenshot|screen shot|screen capture)$/.test(clean)
     if (!wants) return false
 
-    await this.sendMessage(`${BOT_PREFIX}\n📸 Capturing the screen…`)
+    await this.sendMessage(`Capturing screen…`)
     const file = await this.captureScreen()
     if (!file) {
-      await this.sendMessage(`${BOT_PREFIX}\n❌ Could not capture the screen on this machine.`)
+      await this.sendMessage(`Could not capture the screen on this machine.`)
       return true
     }
     const ok = await this.sendFile(file, "Desktop screenshot")
-    if (!ok) await this.sendMessage(`${BOT_PREFIX}\n❌ Captured the screen but could not send the image.`)
+    if (!ok) await this.sendMessage(`Captured the screen but could not send the image.`)
     return true
   }
 
@@ -1409,10 +1448,8 @@ class WhatsAppBridge {
 
     this.persistPending()
 
-    const projectName = path.basename(ctx?.location?.directory || "") || "OpenCode"
-    const header = `${BOT_PREFIX} — *${projectName}*\n`
     const body = this.formatFieldPrompt(fields[0], 0, fields.length)
-    await this.sendMessage(`${header}\n${body}`)
+    await this.sendMessage(body)
   }
 
   async handleQuestionToolFallback(sessionID: string, input: any, ctx: any) {
@@ -1430,8 +1467,7 @@ class WhatsAppBridge {
     if (this.notifiedIds.has(hash)) return
     this.notifiedIds.add(hash)
 
-    const projectName = path.basename(ctx?.location?.directory || "") || "OpenCode"
-    const lines: string[] = [`${BOT_PREFIX} — *${projectName}*`]
+    const lines: string[] = []
     questions.forEach((q: any, qIdx: number) => {
       const qHeader = q.header ? `[${q.header}] ` : ""
       lines.push(`\n*${questions.length > 1 ? `Q${qIdx + 1}: ` : ""}${qHeader}${q.question}*`)
@@ -1467,9 +1503,8 @@ class WhatsAppBridge {
 
     this.persistPending()
 
-    const projectName = path.basename(ctx?.location?.directory || "") || "OpenCode"
     const lines = [
-      `${BOT_PREFIX} — *Permission Needed (${projectName})*`,
+      `*Permission Needed*`,
       "",
       `Action: \`${data.action}\``,
       pending.resources.length ? `Resources: \`${pending.resources.join(", ")}\`` : "",
@@ -1530,10 +1565,8 @@ class WhatsAppBridge {
 
       this.doneNotified.set(sessionID, Date.now())
 
-      const project = path.basename(info?.location?.directory || "") || "OpenCode"
       const head = info.title || sessionID
       const status = event.type
-      const icon = status === "session.execution.failed" ? "⚠️" : status === "session.execution.interrupted" ? "⏹" : "✅"
       const label =
         status === "session.execution.failed"
           ? "failed"
@@ -1549,8 +1582,7 @@ class WhatsAppBridge {
 
       await this.sendMessage(
         [
-          `${icon} *${head}* ${label}`,
-          `_${project}_${errorText}`,
+          `*${head}* ${label}${errorText}`,
           "",
           trimmed,
           "",
@@ -1579,7 +1611,7 @@ class WhatsAppBridge {
     const active = this.pendingQueue[this.pendingQueue.length - 1]
     if (!active) {
       await this.sendMessage(
-        `${BOT_PREFIX}\n✅ Nothing is waiting on you right now. OpenCode has no unanswered question or permission request.`,
+        `Nothing is waiting on you right now.`,
       )
       return
     }
@@ -1617,8 +1649,6 @@ class WhatsAppBridge {
     const text = this.extractMessageText(msg)
     const media = await this.extractIncomingMedia(msg)
     if (!text && (!media || media.length === 0)) return
-    if (text && text.startsWith(BOT_PREFIX) && (!media || media.length === 0)) return
-
     const preview = text ? `"${text}"` : `[${media.map((m: any) => m.kind).join(", ")}]`
     logLine(`Received WhatsApp message: ${preview} (from=${msg?.key?.remoteJid}, media=${media.length})`)
 
@@ -1701,10 +1731,10 @@ class WhatsAppBridge {
       this.removePendingPermission(active.requestID)
       const ok = await this.submitPermissionReply(active, decision)
       if (ok) {
-        await this.sendMessage(`${BOT_PREFIX}\n✅ Permission *${decision}* submitted.`)
+        await this.sendMessage(`Permission *${decision}* submitted.`)
       } else {
         await this.sendMessage(
-          `${BOT_PREFIX}\n❌ Could not submit the permission reply — it may have already been answered in OpenCode.`,
+          `Could not submit the permission reply — it may have already been answered.`,
         )
       }
       return
@@ -1726,10 +1756,10 @@ class WhatsAppBridge {
         this.removePendingForm(active.formID)
         const ok = await this.submitFormReply(active)
         if (ok) {
-          await this.sendMessage(`${BOT_PREFIX}\n✅ Answer submitted to OpenCode!`)
+          await this.sendMessage(`Answer submitted.`)
         } else {
           await this.sendMessage(
-            `${BOT_PREFIX}\n❌ Could not submit that answer — the question may have already been answered in OpenCode.`,
+            `Could not submit that answer — the question may have already been answered.`,
           )
         }
       }
@@ -2006,11 +2036,11 @@ async function whatsappPlugin(ctx: any) {
           description: "Check WhatsApp connection status or send a test WhatsApp message",
           execute: async ({ sessionID }: any) => {
             const sent = await bridge.sendMessage(
-              `${BOT_PREFIX}\n🔔 Test notification from OpenCode! Your WhatsApp question bridge is working.`,
+              `Test notification — the bridge is working.`,
             )
             const statusText = bridge.connected
-              ? `✅ WhatsApp is connected (${bridge.getTargetJid()}) and a test message was sent!`
-              : `⏳ WhatsApp is not linked yet. Scan the QR code at: ${QR_HTML_PATH}`
+              ? `Connected (${bridge.getTargetJid()}) and a test message was sent.`
+              : `Not linked yet. Scan the QR code at: ${QR_HTML_PATH}`
             await ctx.session.synthetic({
               sessionID,
               text: statusText,
