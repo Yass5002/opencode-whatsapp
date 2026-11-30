@@ -30,7 +30,7 @@ const WA_CONTEXT_PATH = path.join(DATA_DIR, "wa-context.txt")
 const PROMPT_POLL_MS = 2500
 
 const BOT_PREFIX = "🤖 *OpenCode*"
-const BRIDGE_VERSION = 24
+const BRIDGE_VERSION = 25
 
 function ensureDirs() {
   fs.mkdirSync(DATA_DIR, { recursive: true })
@@ -1168,8 +1168,16 @@ class WhatsAppBridge {
 
       sock.ev.on("messages.upsert", async (m: any) => {
         if (this.isStale()) return
+        const incoming = m.messages || []
+        logLine(
+          `UPSERT type=${m.type} count=${incoming.length} ` +
+            incoming
+              .slice(0, 3)
+              .map((x: any) => `${x?.key?.remoteJid}|${x?.key?.remoteJidAlt}|${x?.key?.id}`)
+              .join(";"),
+        )
         if (m.type !== "notify") return
-        for (const msg of m.messages || []) {
+        for (const msg of incoming) {
           await this.handleIncomingMessage(msg)
         }
       })
