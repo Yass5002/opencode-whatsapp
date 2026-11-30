@@ -34,7 +34,7 @@ const SESSION_FOLDERS_PATH = path.join(DATA_DIR, "session-folders.json")
 const PROMPT_POLL_MS = 2500
 
 const BOT_PREFIX = ""
-const BRIDGE_VERSION = 29
+const BRIDGE_VERSION = 30
 
 function ensureDirs() {
   fs.mkdirSync(DATA_DIR, { recursive: true })
@@ -1227,7 +1227,7 @@ class WhatsAppBridge {
             if (first) this.sentMessageIds.delete(first)
           }
         }
-        logLine(`Sent WhatsApp message to ${jid} (id=${sent?.key?.id})`)
+        logLine(`Sent WhatsApp message to ${jid} (id=${sent?.key?.id}): ${fullText.slice(0, 200).replace(/\n/g, " | ")}`)
         return true
       } catch (err: any) {
         logLine(`Send attempt ${attempt} failed: ${err?.message || err}`)
