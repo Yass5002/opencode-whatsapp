@@ -34,7 +34,7 @@ const SESSION_FOLDERS_PATH = path.join(DATA_DIR, "session-folders.json")
 const PROMPT_POLL_MS = 2500
 
 const BOT_PREFIX = ""
-const BRIDGE_VERSION = 30
+const BRIDGE_VERSION = 31
 
 function ensureDirs() {
   fs.mkdirSync(DATA_DIR, { recursive: true })
@@ -162,6 +162,7 @@ class WhatsAppBridge {
   inboxTimer?: ReturnType<typeof setInterval>
   activeSessionID?: string
   lastList: string[] = []
+  freeModels: Array<{ id: string; providerID: string; name: string; variant?: string }> = []
 
   startInboxLoop() {
     if (this.inboxTimer) return
@@ -343,6 +344,8 @@ class WhatsAppBridge {
           "`$1`–`$5` — switch to a listed session",
           "`$clear` — detach current session",
           "`$rename <name>` — rename current session",
+          "`$models` — list free models",
+          "`$model <n>` — switch model",
           "`$status` — bridge + pending prompts",
           "`$resend` — re-send the current question",
           "`$screenshot` — send desktop screenshot",
@@ -427,6 +430,46 @@ class WhatsAppBridge {
           this.activeSessionID ? `Active: *${this.folderNameFor(this.activeSessionID) || this.activeSessionID}*` : "Active: none",
         ].join("\n"),
       )
+      return true
+    }
+
+    if (cmd === "models") {
+      if (this.freeModels.length === 0) await this.loadFreeModels(ctx)
+      if (this.freeModels.length === 0) {
+        await this.sendMessage(`No free models found.`)
+        return true
+      }
+      const lines = ["*Free models*", ""]
+      this.freeModels.forEach((m, i) => lines.push(`*${i + 1}.* ${m.name}  \`${m.id}\``))
+      lines.push("", "_Send `$model <number>` to switch._")
+      await this.sendMessage(lines.join("\n"))
+      return true
+    }
+
+    if (cmd === "model") {
+      const value = parts.slice(1).join(" ").trim()
+      if (!value) {
+        await this.sendMessage(`Usage: \`$model <number|name>\` — send \`$models\` for the list.`)
+        return true
+      }
+      if (!this.activeSessionID) {
+        await this.sendMessage(`No active session. Send a message first.`)
+        return true
+      }
+      const picked = this.resolveFreeModel(value)
+      if (!picked) {
+        await this.sendMessage(`Unknown free model. Send \`$models\` for the list.`)
+        return true
+      }
+      try {
+        await ctx.session.switchModel({
+          sessionID: this.activeSessionID,
+          model: { id: picked.id, providerID: picked.providerID, variant: picked.variant },
+        })
+        await this.sendMessage(`Model set to *${picked.name}*`)
+      } catch (err: any) {
+        await this.sendMessage(`Could not switch model: ${String(err?.message || err).slice(0, 200)}`)
+      }
       return true
     }
 
@@ -700,6 +743,30 @@ class WhatsAppBridge {
     }
   }
 
+  async loadFreeModels(ctx: any): Promise<void> {
+    try {
+      const list = typeof ctx.model?.list === "function" ? await ctx.model.list() : []
+      const items = Array.isArray(list) ? list : (list?.data ?? [])
+      this.freeModels = items
+        .filter((m: any) => {
+          const c = Array.isArray(m?.cost) ? m.cost[0] : m?.cost
+          const cache = c?.cache ?? {}
+          return c && c.input === 0 && c.output === 0 && cache.read === 0 && cache.write === 0
+        })
+        .filter((m: any) => m?.id !== "seaglass-alpha-free")
+        .map((m: any) => ({ id: m.id, providerID: m.providerID, name: m.name || m.id, variant: m.variant }))
+      logLine(`Free models loaded: ${this.freeModels.length}`)
+    } catch (err: any) {
+      logLine(`loadFreeModels failed: ${err?.message || err}`)
+    }
+  }
+
+  resolveFreeModel(value: string) {
+    const clean = value.trim().toLowerCase()
+    const byIndex = /^\d+$/.test(clean) ? this.freeModels[Number(clean) - 1] : undefined
+    return byIndex || this.freeModels.find((m) => m.id.toLowerCase() === clean || m.name.toLowerCase() === clean)
+  }
+
   async sendChunked(text: string, footer = "") {
     const limit = 3500 - footer.length - 2
     if (text.length <= limit) {
@@ -871,7 +938,11 @@ class WhatsAppBridge {
     const name = generateSessionName(taken)
     const dir = this.createSessionWorkspace(name)
     try {
-      const created = await ctx.session.create({ title: name, location: { directory: dir } })
+      const created = await ctx.session.create({
+        title: name,
+        location: { directory: dir },
+        model: { id: "hy4-flash-free", providerID: "opencode", variant: "default" },
+      })
       const info = created?.data ?? created
       const id = info?.id
       if (!id) throw new Error("session id missing")
@@ -2026,6 +2097,7 @@ async function whatsappPlugin(ctx: any) {
     // Per-session polling replaces the global event stream and tool hook.
     // No CLI-created session can reach the bridge this way.
     bridge.startPromptPollLoop()
+    void bridge.loadFreeModels(ctx)
 
     // Register `/whatsapp` command to check status or send a test notification
     let cmdReg: any
