@@ -17,6 +17,7 @@ import pino from "pino"
 const DATA_DIR = path.join(os.homedir(), ".local", "share", "opencode", "whatsapp")
 const AUTH_DIR = path.join(DATA_DIR, "auth")
 const MEDIA_DIR = path.join(DATA_DIR, "media")
+const SESSIONS_DIR = path.join(DATA_DIR, "sessions")
 const QR_PNG_PATH = path.join(DATA_DIR, "qr.png")
 const QR_HTML_PATH = path.join(DATA_DIR, "qr.html")
 const STATUS_PATH = path.join(DATA_DIR, "status.json")
@@ -27,16 +28,19 @@ const ALLOWED_JIDS_PATH = path.join(DATA_DIR, "allowed-jids.txt")
 // Only sessions created by WhatsApp are registered here. Nothing from the CLI
 // side can enter the bridge because there is no global event/hook subscription.
 const WA_SESSIONS_PATH = path.join(DATA_DIR, "wa-sessions.json")
-const WA_CONTEXT_PATH = path.join(DATA_DIR, "wa-context.txt")
+// Template for new session workspaces; copied into each session's AGENTS.md.
+const AGENTS_TEMPLATE_PATH = path.join(DATA_DIR, "AGENTS.md")
+const SESSION_FOLDERS_PATH = path.join(DATA_DIR, "session-folders.json")
 const PROMPT_POLL_MS = 2500
 
 const BOT_PREFIX = "🤖 *OpenCode*"
-const BRIDGE_VERSION = 26
+const BRIDGE_VERSION = 27
 
 function ensureDirs() {
   fs.mkdirSync(DATA_DIR, { recursive: true })
   fs.mkdirSync(AUTH_DIR, { recursive: true })
   fs.mkdirSync(MEDIA_DIR, { recursive: true })
+  fs.mkdirSync(SESSIONS_DIR, { recursive: true })
 }
 
 function logLine(msg: string) {
@@ -65,6 +69,28 @@ function writeStatus(status: Record<string, unknown>) {
 function normalizeJid(jid?: string | null): string | undefined {
   if (!jid) return undefined
   return jid.replace(/:\d+@/, "@")
+}
+
+const NAME_ADJECTIVES = [
+  "bold", "brave", "bright", "calm", "clever", "eager", "gentle", "happy",
+  "keen", "lively", "lucid", "merry", "nimble", "proud", "quick", "quiet",
+  "swift", "vivid", "warm", "wise", "quiet", "silver", "sunny", "wild",
+]
+const NAME_NOUNS = [
+  "otter", "falcon", "panda", "lynx", "comet", "river", "forest", "ember",
+  "quartz", "willow", "harbor", "meadow", "cedar", "orbit", "lantern", "pebble",
+  "sable", "thistle", "vapor", "walnut", "dolphin", "raven", "maple", "coral",
+]
+
+function generateSessionName(taken: Set<string>): string {
+  for (let attempt = 0; attempt < 60; attempt++) {
+    const adj = NAME_ADJECTIVES[Math.floor(Math.random() * NAME_ADJECTIVES.length)]
+    const noun = NAME_NOUNS[Math.floor(Math.random() * NAME_NOUNS.length)]
+    const num = Math.floor(Math.random() * 900) + 100
+    const name = `${adj}-${noun}-${num}`
+    if (!taken.has(name) && !fs.existsSync(path.join(SESSIONS_DIR, name))) return name
+  }
+  return `session-${Date.now().toString(36)}`
 }
 
 interface FormFieldOption {
@@ -117,6 +143,7 @@ class WhatsAppBridge {
   targetJidOverride?: string
   contexts = new Map<string, any>()
   waSessionIDs = new Set<string>()
+  sessionFolders = new Map<string, string>()
   promptPollTimer?: ReturnType<typeof setInterval>
   pollInFlight = false
   recentSessions = new Set<string>()
@@ -271,36 +298,16 @@ class WhatsAppBridge {
   }
 
   async getChatSession(ctx: any): Promise<string> {
-    if (!this.chatSessionID && !this.chatSessionDir) this.loadChatSession()
-    if (this.chatSessionID) {
+    if (this.activeSessionID && this.isWASession(this.activeSessionID)) {
       try {
-        if (typeof ctx?.session?.get === "function") {
-          const found = await ctx.session.get({ sessionID: this.chatSessionID })
-          const info = found?.data ?? found
-          if (info?.id) {
-            if (!this.chatSessionDir) {
-              this.chatSessionDir = ctx?.location?.directory
-              this.saveChatSession()
-            }
-            this.registerWASession(this.chatSessionID)
-            await this.ensureWAContext(this.chatSessionID, ctx)
-            return this.chatSessionID
-          }
-        }
+        const found = await ctx.session.get({ sessionID: this.activeSessionID })
+        const info = found?.data ?? found
+        if (info?.id) return this.activeSessionID
       } catch {
         // session is gone; create a new one below
       }
     }
-    this.chatSessionID = undefined
-    const created = await ctx.session.create({ title: "WhatsApp chat" })
-    const info = created?.data ?? created
-    this.chatSessionID = info.id
-    this.chatSessionDir = ctx?.location?.directory
-    this.saveChatSession()
-    this.registerWASession(this.chatSessionID)
-    await this.ensureWAContext(this.chatSessionID, ctx)
-    logLine(`Created WhatsApp chat session ${this.chatSessionID}`)
-    return this.chatSessionID
+    return await this.createNamedSession(ctx)
   }
 
   tagsFile(): string {
@@ -486,23 +493,11 @@ class WhatsAppBridge {
     }
 
     if (cmd === "new") {
-      const name = parts[1] && !parts[1].startsWith("-") ? parts[1] : undefined
-      const title = parts.slice(name ? 2 : 1).join(" ") || name || "WhatsApp session"
       try {
-        const created = await ctx.session.create({ title })
-        const info = created?.data ?? created
-        const id = info?.id
-        if (!id) throw new Error("session id missing")
-        if (name) {
-          this.sessionTags[name] = id
-          this.activeTag = name
-        }
-        this.activeSessionID = id
-        this.registerWASession(id)
-        await this.ensureWAContext(id, ctx)
-        this.saveTags()
+        const id = await this.createNamedSession(ctx)
+        const name = this.folderNameFor(id)
         await this.sendMessage(
-          `${BOT_PREFIX}\n✅ Created session *${title}*\n${id}${name ? `\nTagged as *${name}*.` : ""}\nActive now — just send your instruction.`,
+          `${BOT_PREFIX}\n✅ Created session *${name}*\n${id}\nActive now — just send your instruction.`,
         )
       } catch (err: any) {
         await this.sendMessage(`${BOT_PREFIX}\n❌ Could not create a session: ${String(err?.message || err).slice(0, 200)}`)
@@ -833,6 +828,7 @@ class WhatsAppBridge {
   constructor() {
     ensureDirs()
     this.loadWASessions()
+    this.loadSessionFolders()
     this.restorePending()
   }
 
@@ -870,31 +866,71 @@ class WhatsAppBridge {
     return typeof id === "string" && this.waSessionIDs.has(id)
   }
 
-  // Durable, per-session instruction. Only WhatsApp-created sessions get it.
-  async ensureWAContext(sessionID: string, ctx: any): Promise<void> {
-    if (!this.isWASession(sessionID)) return
-    let value = ""
+  loadSessionFolders() {
     try {
-      value = fs.readFileSync(WA_CONTEXT_PATH, "utf8").trim()
+      const data = JSON.parse(fs.readFileSync(SESSION_FOLDERS_PATH, "utf8"))
+      if (data && typeof data === "object") {
+        for (const [id, folder] of Object.entries(data)) {
+          if (typeof id === "string" && typeof folder === "string") this.sessionFolders.set(id, folder)
+        }
+      }
     } catch {
-      logLine("No WhatsApp context prompt file found")
-      return
-    }
-    if (!value) return
-    try {
-      await ctx.session.instructions.entry.put({
-        sessionID,
-        key: "whatsapp-medium",
-        value,
-      })
-      logLine(`Injected WhatsApp context into session ${sessionID}`)
-    } catch (err: any) {
-      logLine(`Failed to inject WhatsApp context: ${err?.message || err}`)
+      // no folder map yet
     }
   }
 
-  async injectContextToAll(ctx: any): Promise<void> {
-    for (const sessionID of this.waSessionIDs) await this.ensureWAContext(sessionID, ctx)
+  saveSessionFolders() {
+    try {
+      ensureDirs()
+      const out: Record<string, string> = {}
+      for (const [id, folder] of this.sessionFolders) out[id] = folder
+      fs.writeFileSync(SESSION_FOLDERS_PATH, JSON.stringify(out, null, 2), "utf8")
+    } catch {
+      // ignore
+    }
+  }
+
+  folderNameFor(sessionID?: string | null): string | undefined {
+    if (!sessionID) return undefined
+    const folder = this.sessionFolders.get(sessionID)
+    return folder ? path.basename(folder) : undefined
+  }
+
+  createSessionWorkspace(name: string): string {
+    ensureDirs()
+    const dir = path.join(SESSIONS_DIR, name)
+    fs.mkdirSync(dir, { recursive: false })
+    let template = ""
+    try {
+      template = fs.readFileSync(AGENTS_TEMPLATE_PATH, "utf8")
+    } catch {
+      logLine("No AGENTS.md template found; using empty instructions")
+    }
+    fs.writeFileSync(path.join(dir, "AGENTS.md"), template.endsWith("\n") ? template : `${template}\n`, "utf8")
+    return dir
+  }
+
+  async createNamedSession(ctx: any): Promise<string> {
+    const taken = new Set<string>()
+    for (const folder of this.sessionFolders.values()) taken.add(path.basename(folder))
+    const name = generateSessionName(taken)
+    const dir = this.createSessionWorkspace(name)
+    try {
+      const created = await ctx.session.create({ title: name, location: { directory: dir } })
+      const info = created?.data ?? created
+      const id = info?.id
+      if (!id) throw new Error("session id missing")
+      this.registerWASession(id)
+      this.sessionFolders.set(id, dir)
+      this.saveSessionFolders()
+      this.activeSessionID = id
+      this.saveTags()
+      logLine(`Created WhatsApp session ${name} (${id}) in ${dir}`)
+      return id
+    } catch (err: any) {
+      logLine(`createNamedSession failed: ${err?.message || err}`)
+      throw err
+    }
   }
 
   resolveCtx(dir?: string): any {
@@ -2047,7 +2083,6 @@ async function whatsappPlugin(ctx: any) {
     // Per-session polling replaces the global event stream and tool hook.
     // No CLI-created session can reach the bridge this way.
     bridge.startPromptPollLoop()
-    void bridge.injectContextToAll(ctx)
 
     // Register `/whatsapp` command to check status or send a test notification
     let cmdReg: any
